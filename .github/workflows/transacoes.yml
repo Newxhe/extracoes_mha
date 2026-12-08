@@ -1,18 +1,22 @@
-name: Transações MHA -> Supabase
+name: Extrações MHA -> Supabase
 
 on:
   schedule:
-    - cron: "7 * * * *"        # de hora em hora, no minuto 7 (UTC; o filtro de datas usa São Paulo)
+    - cron: "7 * * * *"        # de hora em hora, no minuto 7 (UTC; os filtros de data usam São Paulo)
   workflow_dispatch:            # botão "Run workflow" para rodar na hora
 
 concurrency:
-  group: transacoes             # nunca roda duas extrações ao mesmo tempo
+  group: extracoes-mha          # nunca roda duas vezes ao mesmo tempo
   cancel-in-progress: false
 
 jobs:
   extrair:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
+    env:
+      MHA_USUARIO: ${{ secrets.MHA_USUARIO }}
+      MHA_SENHA: ${{ secrets.MHA_SENHA }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
     steps:
       - uses: actions/checkout@v4
 
@@ -26,9 +30,9 @@ jobs:
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
 
-      - name: Extrair e enviar
-        env:
-          MHA_USUARIO: ${{ secrets.MHA_USUARIO }}
-          MHA_SENHA: ${{ secrets.MHA_SENHA }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      - name: OC por data
+        run: python extracao_oc_data.py
+
+      - name: Transações
+        if: ${{ !cancelled() }}     # roda mesmo se a OC por data falhar
         run: python extracao_transacoes.py
