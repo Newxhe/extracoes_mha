@@ -1,0 +1,7 @@
+pandas==2.2.3
+pyarrow==18.1.0
+openpyxl==3.1.5
+xlrd==2.0.1
+requests==2.32.3
+python-dateutil==2.9.0.post0
+playwright==1.49.1
