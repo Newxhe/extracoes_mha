@@ -1,0 +1,236 @@
+# ----------------------------------------------------------------------------
+# Solicitado x Realizado — versão GitHub Actions (tudo a partir do Supabase)
+#
+# Entradas (Supabase):
+#   public.demanda          -> demanda do ciclo mais recente (enviada pela Torre, já 1 linha por OC + SKU)
+#   public.demanda_pedidos  -> loja e transportadora de cada OC (aba Pedidos do W##.xlsx)
+#   Storage relatorios/transacoes/transacoes.parquet  -> separado (Saída - Separação OC)
+#   Storage relatorios/oc_data/oc_data.parquet        -> datas e NF da OC
+# Saídas (Storage relatorios/solicitado_realizado/), as mesmas que a Torre lia do Drive:
+#   Solicitado_x_Realizado_Analitico.parquet  (1 linha por OC + SKU)
+#   Solicitado_x_Realizado_Resumido.parquet   (1 linha por OC)
+#   Lojas_HIST.parquet                        (acumula os ciclos; o ciclo atual é substituído)
+#   Lojas_Calendario.parquet                  (dia padrão de expedição por loja + transportadora)
+#
+# Credencial: SUPABASE_SERVICE_KEY (GitHub > Settings > Secrets and variables > Actions)
+# ----------------------------------------------------------------------------
+import io
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import requests
+
+SUPABASE_URL = 'https://yyzkjyxstooklojlvteb.supabase.co'
+BUCKET = 'relatorios'
+SAIDA = 'solicitado_realizado/'
+ORDEM_DIAS = ['QUINTA', 'SEXTA', 'SEGUNDA', 'TERÇA', 'QUARTA']
+AGORA = pd.Timestamp.now(tz='America/Sao_Paulo').tz_localize(None).floor('s')
+
+KEY = os.environ.get('SUPABASE_SERVICE_KEY', '').strip()
+if not KEY:
+    sys.exit('Variável de ambiente SUPABASE_SERVICE_KEY não definida (configure em GitHub > Secrets).')
+
+
+def cab(extra=None):
+    h = {'apikey': KEY}
+    if KEY.startswith('eyJ'):
+        h['Authorization'] = f'Bearer {KEY}'
+    h.update(extra or {})
+    return h
+
+
+def rest(tabela, params, pagina=1000):
+    """Lê uma tabela inteira do PostgREST, de 1000 em 1000 linhas."""
+    linhas, ini = [], 0
+    while True:
+        r = requests.get(f'{SUPABASE_URL}/rest/v1/{tabela}', params=params, timeout=120,
+                         headers=cab({'Range': f'{ini}-{ini + pagina - 1}'}))
+        r.raise_for_status()
+        lote = r.json()
+        linhas += lote
+        if len(lote) < pagina:
+            return linhas
+        ini += pagina
+
+
+def baixar(caminho, obrigatorio=True):
+    r = requests.get(f'{SUPABASE_URL}/storage/v1/object/{BUCKET}/{caminho}', headers=cab(), timeout=300)
+    if r.status_code in (400, 404) and not obrigatorio:
+        return None
+    r.raise_for_status()
+    return pd.read_parquet(io.BytesIO(r.content))
+
+
+def subir(df, nome):
+    buf = io.BytesIO()
+    df.to_parquet(buf, index=False)
+    r = requests.post(f'{SUPABASE_URL}/storage/v1/object/{BUCKET}/{SAIDA}{nome}', data=buf.getvalue(), timeout=300,
+                      headers=cab({'Content-Type': 'application/octet-stream', 'x-upsert': 'true'}))
+    if not r.ok:
+        sys.exit(f'Erro {r.status_code} ao subir {nome}: {r.text[:300]}')
+    print(f'  {nome}: {len(df):,} linhas ({len(buf.getvalue()) / 1e6:.1f} MB)')
+
+
+# ----------------------------------------------------------------------------
+# 1. Demanda do ciclo mais recente
+# ----------------------------------------------------------------------------
+ult = rest('demanda', {'select': 'ciclo', 'order': 'atualizado_em.desc'}, pagina=1)
+if not ult:
+    sys.exit('Nenhuma demanda no Supabase: envie o W##.xlsx pela Torre (Demanda do Ciclo).')
+CICLO = ult[0]['ciclo']
+dem = pd.DataFrame(rest('demanda', {'select': 'loja,oc,sku,descricao,qtde_sol,data_inclusao,picking,expedicao,pedido,modalidade,cx_mst',
+                                    'ciclo': f'eq.{CICLO}', 'order': 'id'}))
+dem['data_inclusao'] = pd.to_datetime(dem['data_inclusao'], errors='coerce')
+solicitado = dem.rename(columns={'loja': 'Loja', 'oc': 'OC', 'sku': 'SKU', 'descricao': 'Descrição', 'qtde_sol': 'Qtde Sol.',
+                                 'data_inclusao': 'Data Inclusão', 'picking': 'Picking', 'expedicao': 'Expedição',
+                                 'pedido': 'Pedido', 'modalidade': 'Modalidade', 'cx_mst': 'Cx Mst.'})
+solicitado['OC'] = solicitado['OC'].astype(str).str.strip()
+solicitado['Expedição'] = solicitado['Expedição'].astype(str).str.strip().str.upper()
+solicitado['Picking'] = solicitado['Picking'].fillna('Cadastrar picking')
+
+# dias de expedição: a QUINTA é a quinta-feira da última inclusão de OC; os outros seguem em dias úteis
+ultinc = solicitado['Data Inclusão'].max().normalize()
+quinta = ultinc + pd.Timedelta(days=(3 - ultinc.weekday()) % 7)
+SEMANA = dict(zip(ORDEM_DIAS, [quinta, quinta + pd.Timedelta(days=1)] + [quinta + pd.Timedelta(days=d) for d in (4, 5, 6)]))
+
+ped = pd.DataFrame(rest('demanda_pedidos', {'select': 'oc,cod_loja,nome_loja,transportadora', 'ciclo': f'eq.{CICLO}'}),
+                   columns=['oc', 'cod_loja', 'nome_loja', 'transportadora'])
+ped = ped.rename(columns={'oc': 'OC', 'cod_loja': 'Cod Loja', 'nome_loja': 'Nome Loja', 'transportadora': 'Transportadora'})
+if ped.empty:
+    print('Aviso: sem a aba Pedidos deste ciclo no Supabase (loja e transportadora ficam genéricas). '
+          'Reenvie o W##.xlsx pela Torre para preencher.')
+solicitado = solicitado.merge(ped, on='OC', how='left')
+solicitado['Cod Loja'] = solicitado['Cod Loja'].fillna(solicitado['Loja'].astype(str))
+solicitado['Nome Loja'] = solicitado['Nome Loja'].fillna('Loja ' + solicitado['Loja'].astype(str))
+solicitado['Transportadora'] = solicitado['Transportadora'].replace('', np.nan).fillna('Sem transportadora')
+solicitado['Data Expedição'] = solicitado['Expedição'].map(SEMANA)
+print(f'Ciclo {CICLO} · dias de expedição:', {k: f'{v:%d/%m}' for k, v in SEMANA.items()})
+print(f"Solicitado: {solicitado['Qtde Sol.'].sum():,.0f} un. · {solicitado['OC'].nunique():,} OCs · {len(solicitado):,} linhas OC + SKU")
+
+# ----------------------------------------------------------------------------
+# 2. Transações (realizado = Saída - Separação OC)
+# ----------------------------------------------------------------------------
+tr = baixar('transacoes/transacoes.parquet')
+tr = tr[tr['tipo_descricao'].astype(str).str.contains('Separação OC', case=False, na=False)].drop_duplicates()
+tr['OC'] = tr['doc'].astype(str).str.strip().str.replace(r'\.0$', '', regex=True)
+tr['SKU'] = tr['produto'].astype(str).str.strip().str.split(' ').str[0]
+tr = tr[tr['OC'].isin(set(solicitado['OC']))]
+realizado = tr.groupby(['OC', 'SKU'], as_index=False).agg(
+    **{'Qtde Separada': ('qtde_movim', 'sum'), 'Primeira Separação': ('data', 'min'),
+       'Última Separação': ('data', 'max'), 'Separadores': ('usuario', 'nunique')})
+
+# ----------------------------------------------------------------------------
+# 3. Solicitado x Realizado (mesma regra do solicitado_realizado.py)
+# ----------------------------------------------------------------------------
+sr = solicitado.merge(realizado, on=['OC', 'SKU'], how='left')
+sr['Qtde Separada'] = sr['Qtde Separada'].fillna(0).astype(float)
+sr['Separadores'] = sr['Separadores'].fillna(0).astype(int)
+sr['Demanda Não Separada'] = (sr['Qtde Sol.'] - sr['Qtde Separada']).clip(lower=0)
+sr['Separado a Mais'] = (sr['Qtde Separada'] - sr['Qtde Sol.']).clip(lower=0)
+sr['% Atendido'] = np.where(sr['Qtde Sol.'] > 0, np.minimum(sr['Qtde Separada'] / sr['Qtde Sol.'], 1), 0)
+sr['Situação da Linha'] = np.select([sr['Qtde Separada'] >= sr['Qtde Sol.'], sr['Qtde Separada'] > 0],
+                                    ['Separado total', 'Separado parcial'], 'Não separado')
+
+oc = baixar('oc_data/oc_data.parquet')
+oc['oc'] = oc['oc'].astype(str).str.strip()
+oc = oc.sort_values('ultima_atualizacao').drop_duplicates('oc', keep='last')
+oc = oc.rename(columns={'oc': 'OC', 'nf': 'NF', 'inclusao_oc': 'Inclusão da OC', 'geracao_separacao': 'Geração da Separação',
+                        'fim_separacao': 'Fim da Separação', 'fim_conferencia': 'Fim da Conferência',
+                        'ultima_atualizacao': 'Última Atualização OC'}).drop(columns=['pedido_linx'], errors='ignore')
+oc['NF'] = oc['NF'].astype('string').str.strip().replace('', pd.NA)
+sr = sr.merge(oc, on='OC', how='left')
+
+sr['Status da OC'] = np.select(
+    [sr['NF'].notna(), sr['Fim da Conferência'].notna(), sr['Fim da Separação'].notna(),
+     sr['Geração da Separação'].notna(), sr['Inclusão da OC'].notna()],
+    ['Faturado', 'Fim da conferência', 'Fim da separação', 'Geração da separação', 'Inclusão da OC'], 'Não gerado')
+sr['Corte'] = np.where(sr['Fim da Separação'].notna(), sr['Demanda Não Separada'], 0)
+sr['Pendente a Separar'] = sr['Demanda Não Separada'] - sr['Corte']
+hoje = AGORA.normalize()
+sr['Prazo'] = np.select([sr['Demanda Não Separada'] == 0, sr['Corte'] > 0, sr['Data Expedição'] < hoje, sr['Data Expedição'] == hoje],
+                        ['Atendido', 'Corte', 'Pendente atrasado', 'Pendente para hoje'], 'Pendente no prazo')
+horas = lambda a, b: ((sr[b] - sr[a]).dt.total_seconds() / 3600).round(1)
+sr['Horas Inclusão → Geração'] = horas('Inclusão da OC', 'Geração da Separação')
+sr['Horas Geração → Fim Separação'] = horas('Geração da Separação', 'Fim da Separação')
+sr['Horas Fim Separação → Conferência'] = horas('Fim da Separação', 'Fim da Conferência')
+sr['Ciclo'] = CICLO
+sr['Atualização'] = AGORA
+
+COLS = ['Ciclo', 'Loja', 'Cod Loja', 'Nome Loja', 'Transportadora', 'OC', 'Pedido', 'Modalidade', 'SKU', 'Descrição', 'Picking',
+        'Expedição', 'Data Expedição', 'Data Inclusão', 'Qtde Sol.', 'Qtde Separada', 'Demanda Não Separada', 'Pendente a Separar',
+        'Corte', 'Separado a Mais', '% Atendido', 'Situação da Linha', 'Prazo', 'Status da OC', 'NF', 'Inclusão da OC',
+        'Geração da Separação', 'Primeira Separação', 'Última Separação', 'Fim da Separação', 'Fim da Conferência',
+        'Última Atualização OC', 'Horas Inclusão → Geração', 'Horas Geração → Fim Separação',
+        'Horas Fim Separação → Conferência', 'Separadores', 'Cx Mst.', 'Atualização']
+sr = sr[[c for c in COLS if c in sr.columns]].sort_values(['Data Expedição', 'OC', 'SKU']).reset_index(drop=True)
+
+assert sr['Qtde Sol.'].sum() == solicitado['Qtde Sol.'].sum()
+assert abs(sr['Qtde Sol.'].sum() - sr['Qtde Separada'].sum() + sr['Separado a Mais'].sum() - sr['Demanda Não Separada'].sum()) < 1e-6
+print(f"Separado: {sr['Qtde Separada'].sum():,.0f} · Não separado: {sr['Demanda Não Separada'].sum():,.0f} "
+      f"(pendente {sr['Pendente a Separar'].sum():,.0f} + corte {sr['Corte'].sum():,.0f})")
+
+# ----------------------------------------------------------------------------
+# 4. Resumo por OC
+# ----------------------------------------------------------------------------
+SOMAS = {'Qtde Sol.': 'sum', 'Qtde Separada': 'sum', 'Demanda Não Separada': 'sum', 'Pendente a Separar': 'sum', 'Corte': 'sum'}
+resumido = (sr.groupby(['Loja', 'OC'], as_index=False)
+              .agg(**{k: (k, v) for k, v in SOMAS.items()},
+                   **{'SKUs': ('SKU', 'nunique'), 'Cod Loja': ('Cod Loja', 'first'), 'Nome Loja': ('Nome Loja', 'first'),
+                      'Transportadora': ('Transportadora', 'first'), 'Expedição': ('Expedição', 'first'),
+                      'Data Expedição': ('Data Expedição', 'first'), 'Status da OC': ('Status da OC', 'first'), 'NF': ('NF', 'first'),
+                      'Inclusão da OC': ('Inclusão da OC', 'first'), 'Geração da Separação': ('Geração da Separação', 'first'),
+                      'Primeira Separação': ('Primeira Separação', 'min'), 'Última Separação': ('Última Separação', 'max'),
+                      'Fim da Separação': ('Fim da Separação', 'first'), 'Fim da Conferência': ('Fim da Conferência', 'first')}))
+resumido['% Atendido'] = np.where(resumido['Qtde Sol.'] > 0,
+                                  (resumido['Qtde Sol.'] - resumido['Demanda Não Separada']) / resumido['Qtde Sol.'], 0)
+resumido = resumido.sort_values(['Data Expedição', 'Demanda Não Separada'], ascending=[True, False])
+resumido.insert(0, 'Ciclo', CICLO)
+resumido['Situação da OC'] = np.select([resumido['Demanda Não Separada'] == 0, resumido['Qtde Separada'] > 0],
+                                       ['Separada total', 'Separada parcial'], 'Não separada')
+resumido['Prazo'] = np.select([resumido['Demanda Não Separada'] == 0, resumido['Pendente a Separar'] == 0,
+                               resumido['Data Expedição'] < hoje, resumido['Data Expedição'] == hoje],
+                              ['Atendido', 'Corte', 'Pendente atrasado', 'Pendente para hoje'], 'Pendente no prazo')
+resumido['Atualização'] = AGORA
+
+# ----------------------------------------------------------------------------
+# 5. Lojas: histórico por ciclo + calendário (dia padrão de expedição)
+# ----------------------------------------------------------------------------
+CH_LOJA = ['Cod Loja', 'Nome Loja', 'Transportadora']
+agora_lojas = (resumido.groupby(['Ciclo'] + CH_LOJA + ['Expedição', 'Data Expedição'], as_index=False)
+                       .agg(**{'OCs': ('OC', 'nunique'), 'Qtde Sol.': ('Qtde Sol.', 'sum'),
+                               'Qtde Separada': ('Qtde Separada', 'sum'), 'Demanda Não Separada': ('Demanda Não Separada', 'sum')}))
+agora_lojas['Atualização'] = AGORA
+hist = baixar(SAIDA + 'Lojas_HIST.parquet', obrigatorio=False)
+hist_lojas = agora_lojas if hist is None else pd.concat([hist[hist['Ciclo'] != CICLO], agora_lojas], ignore_index=True)
+hist_lojas = hist_lojas.sort_values(['Ciclo', 'Cod Loja', 'Transportadora', 'Data Expedição']).reset_index(drop=True)
+
+DIAS_CAL = ['QUINTA', 'SEXTA', 'SÁBADO', 'DOMINGO', 'SEGUNDA', 'TERÇA', 'QUARTA']
+ciclos_dia = hist_lojas.groupby(CH_LOJA + ['Expedição']).agg(ciclos=('Ciclo', 'nunique'), pecas=('Qtde Sol.', 'sum')).reset_index()
+cal = ciclos_dia.pivot_table(index=CH_LOJA, columns='Expedição', values='ciclos', fill_value=0)
+cal = cal.reindex(columns=[d for d in DIAS_CAL if d in cal.columns]).astype(int)
+padrao = ciclos_dia.sort_values(['ciclos', 'pecas'], ascending=False).drop_duplicates(CH_LOJA).set_index(CH_LOJA)
+tot = hist_lojas.groupby(CH_LOJA).agg(**{'Ciclos Observados': ('Ciclo', 'nunique'), 'Último Ciclo': ('Ciclo', 'max'),
+                                         'OCs no Histórico': ('OCs', 'sum'), 'Peças no Histórico': ('Qtde Sol.', 'sum')})
+ultimo = hist_lojas.merge(tot['Último Ciclo'].reset_index(), on=CH_LOJA)
+ultimo = (ultimo[ultimo['Ciclo'] == ultimo['Último Ciclo']].groupby(CH_LOJA)['Expedição']
+                .agg(lambda x: ' / '.join(d for d in DIAS_CAL if d in set(x))))
+calendario = tot.join(padrao[['Expedição', 'ciclos']].rename(columns={'Expedição': 'Dia Padrão', 'ciclos': 'Ciclos no Dia Padrão'}))
+calendario['% no Dia Padrão'] = (calendario['Ciclos no Dia Padrão'] / calendario['Ciclos Observados']).round(4)
+calendario['Dias no Último Ciclo'] = ultimo
+calendario['Dias Usados'] = cal.apply(lambda r: ' / '.join(d for d in cal.columns if r[d] > 0), axis=1)
+calendario['Confiança'] = np.select(
+    [calendario['Ciclos Observados'] < 3, calendario['% no Dia Padrão'] >= 0.8, calendario['% no Dia Padrão'] >= 0.5],
+    ['Pouco histórico', 'Alta', 'Média'], 'Baixa')
+calendario = calendario.join(cal.add_prefix('Ciclos ')).reset_index()
+calendario['Atualização'] = AGORA
+
+# ----------------------------------------------------------------------------
+# 6. Envio para o Storage (substitui os arquivos)
+# ----------------------------------------------------------------------------
+print(f'Enviando para {BUCKET}/{SAIDA}:')
+subir(sr, 'Solicitado_x_Realizado_Analitico.parquet')
+subir(resumido, 'Solicitado_x_Realizado_Resumido.parquet')
+subir(hist_lojas, 'Lojas_HIST.parquet')
+subir(calendario, 'Lojas_Calendario.parquet')
