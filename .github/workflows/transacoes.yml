@@ -2,7 +2,7 @@ name: Extrações MHA -> Supabase
 
 on:
   schedule:
-    - cron: "7 * * * *"        # de hora em hora, no minuto 7 (UTC; os filtros de data usam São Paulo)
+    - cron: "7,37 * * * *"     # de 30 em 30 minutos (minutos 7 e 37; UTC — os filtros de data usam São Paulo)
   workflow_dispatch:            # botão "Run workflow" para rodar na hora
 
 concurrency:
