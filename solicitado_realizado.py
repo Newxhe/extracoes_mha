@@ -41,18 +41,18 @@ def cab(extra=None):
     return h
 
 
-def rest(tabela, params, pagina=1000):
-    """Lê uma tabela inteira do PostgREST, de 1000 em 1000 linhas."""
-    linhas, ini = [], 0
-    while True:
-        r = requests.get(f'{SUPABASE_URL}/rest/v1/{tabela}', params=params, timeout=120,
-                         headers=cab({'Range': f'{ini}-{ini + pagina - 1}'}))
+def rest(tabela, params, pagina=1000, max_paginas=1000):
+    """Lê uma tabela inteira do PostgREST, de 1000 em 1000 linhas (limit/offset)."""
+    linhas = []
+    for n in range(max_paginas):
+        r = requests.get(f'{SUPABASE_URL}/rest/v1/{tabela}', timeout=120, headers=cab(),
+                         params={**params, 'limit': pagina, 'offset': n * pagina})
         r.raise_for_status()
         lote = r.json()
         linhas += lote
         if len(lote) < pagina:
             return linhas
-        ini += pagina
+    sys.exit(f'{tabela}: passou de {max_paginas * pagina:,} linhas; leitura interrompida por segurança.')
 
 
 def baixar(caminho, obrigatorio=True):
@@ -76,7 +76,10 @@ def subir(df, nome):
 # ----------------------------------------------------------------------------
 # 1. Demanda do ciclo mais recente
 # ----------------------------------------------------------------------------
-ult = rest('demanda', {'select': 'ciclo', 'order': 'atualizado_em.desc'}, pagina=1)
+r = requests.get(f'{SUPABASE_URL}/rest/v1/demanda', headers=cab(), timeout=60,
+                 params={'select': 'ciclo', 'order': 'atualizado_em.desc', 'limit': 1})
+r.raise_for_status()
+ult = r.json()
 if not ult:
     sys.exit('Nenhuma demanda no Supabase: envie o W##.xlsx pela Torre (Demanda do Ciclo).')
 CICLO = ult[0]['ciclo']
@@ -95,7 +98,7 @@ ultinc = solicitado['Data Inclusão'].max().normalize()
 quinta = ultinc + pd.Timedelta(days=(3 - ultinc.weekday()) % 7)
 SEMANA = dict(zip(ORDEM_DIAS, [quinta, quinta + pd.Timedelta(days=1)] + [quinta + pd.Timedelta(days=d) for d in (4, 5, 6)]))
 
-ped = pd.DataFrame(rest('demanda_pedidos', {'select': 'oc,cod_loja,nome_loja,transportadora', 'ciclo': f'eq.{CICLO}'}),
+ped = pd.DataFrame(rest('demanda_pedidos', {'select': 'oc,cod_loja,nome_loja,transportadora', 'ciclo': f'eq.{CICLO}', 'order': 'oc'}),
                    columns=['oc', 'cod_loja', 'nome_loja', 'transportadora'])
 ped = ped.rename(columns={'oc': 'OC', 'cod_loja': 'Cod Loja', 'nome_loja': 'Nome Loja', 'transportadora': 'Transportadora'})
 if ped.empty:
