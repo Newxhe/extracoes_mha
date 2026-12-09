@@ -36,3 +36,7 @@ jobs:
       - name: Transações
         if: ${{ !cancelled() }}     # roda mesmo se a OC por data falhar
         run: python extracao_transacoes.py
+
+      - name: Solicitado x Realizado
+        if: ${{ !cancelled() }}     # usa a demanda do Supabase + os arquivos de transações e OC por data
+        run: python solicitado_realizado.py
