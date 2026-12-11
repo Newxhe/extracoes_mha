@@ -2,8 +2,8 @@ name: Extrações MHA -> Supabase
 
 on:
   schedule:
-    - cron: "7,37 * * * *"     # de 30 em 30 minutos (minutos 7 e 37; UTC — os filtros de data usam São Paulo)
-  workflow_dispatch:            # botão "Run workflow" para rodar na hora
+    - cron: "0,30 * * * *"     # 00:00, 00:30, 01:00 ... 23:30 (horário de Brasília = mesmos minutos)
+  workflow_dispatch:            # botão "Run workflow" (e o agendador do Apps Script)
 
 concurrency:
   group: extracoes-mha          # nunca roda duas vezes ao mesmo tempo
@@ -12,7 +12,7 @@ concurrency:
 jobs:
   extrair:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 40
     env:
       MHA_USUARIO: ${{ secrets.MHA_USUARIO }}
       MHA_SENHA: ${{ secrets.MHA_SENHA }}
@@ -34,9 +34,13 @@ jobs:
         run: python extracao_oc_data.py
 
       - name: Transações
-        if: ${{ !cancelled() }}     # roda mesmo se a OC por data falhar
+        if: ${{ !cancelled() }}     # roda mesmo se a etapa anterior falhar
         run: python extracao_transacoes.py
 
       - name: Solicitado x Realizado
-        if: ${{ !cancelled() }}     # usa a demanda do Supabase + os arquivos de transações e OC por data
+        if: ${{ !cancelled() }}
         run: python solicitado_realizado.py
+
+      - name: Estoque Básico
+        if: ${{ !cancelled() }}     # só a foto mais recente: substitui relatorios/estoque/estoque.parquet
+        run: python extracao_estoque.py
