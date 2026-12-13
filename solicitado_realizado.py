@@ -83,12 +83,16 @@ ult = r.json()
 if not ult:
     sys.exit('Nenhuma demanda no Supabase: envie o W##.xlsx pela Torre (Demanda do Ciclo).')
 CICLO = ult[0]['ciclo']
-dem = pd.DataFrame(rest('demanda', {'select': 'loja,oc,sku,descricao,qtde_sol,data_inclusao,picking,expedicao,pedido,modalidade,cx_mst',
+dem = pd.DataFrame(rest('demanda', {'select': 'loja,oc,sku,descricao,qtde_sol,data_inclusao,picking,expedicao,pedido,modalidade,cx_mst,expedicao_dh,prioridade',
                                     'ciclo': f'eq.{CICLO}', 'order': 'id'}))
 dem['data_inclusao'] = pd.to_datetime(dem['data_inclusao'], errors='coerce')
+for c in ('expedicao_dh', 'prioridade'):
+    if c not in dem.columns: dem[c] = None
+dem['expedicao_dh'] = pd.to_datetime(dem['expedicao_dh'], errors='coerce')
 solicitado = dem.rename(columns={'loja': 'Loja', 'oc': 'OC', 'sku': 'SKU', 'descricao': 'Descrição', 'qtde_sol': 'Qtde Sol.',
                                  'data_inclusao': 'Data Inclusão', 'picking': 'Picking', 'expedicao': 'Expedição',
-                                 'pedido': 'Pedido', 'modalidade': 'Modalidade', 'cx_mst': 'Cx Mst.'})
+                                 'pedido': 'Pedido', 'modalidade': 'Modalidade', 'cx_mst': 'Cx Mst.',
+                                 'expedicao_dh': 'Hora de Corte', 'prioridade': 'Prioridade'})
 solicitado['OC'] = solicitado['OC'].astype(str).str.strip()
 solicitado['Expedição'] = solicitado['Expedição'].astype(str).str.strip().str.upper()
 solicitado['Picking'] = solicitado['Picking'].fillna('Cadastrar picking')
@@ -108,8 +112,14 @@ solicitado = solicitado.merge(ped, on='OC', how='left')
 solicitado['Cod Loja'] = solicitado['Cod Loja'].fillna(solicitado['Loja'].astype(str))
 solicitado['Nome Loja'] = solicitado['Nome Loja'].fillna('Loja ' + solicitado['Loja'].astype(str))
 solicitado['Transportadora'] = solicitado['Transportadora'].replace('', np.nan).fillna('Sem transportadora')
-solicitado['Data Expedição'] = solicitado['Expedição'].map(SEMANA)
-print(f'Ciclo {CICLO} · dias de expedição:', {k: f'{v:%d/%m}' for k, v in SEMANA.items()})
+# layout novo (Orders_C##): a data/hora de corte vem do arquivo; layout antigo (W##): dia da semana do ciclo
+solicitado['Data Expedição'] = solicitado['Hora de Corte'].dt.normalize().fillna(solicitado['Expedição'].map(SEMANA))
+solicitado['Prioridade'] = solicitado['Prioridade'].astype('string').str.strip().str.upper().replace({'': pd.NA})
+solicitado['Prioridade'] = solicitado['Prioridade'].map(lambda p: p if pd.isna(p) or not str(p).isdigit() else f'P{p}').fillna('Sem prioridade')
+if solicitado['Hora de Corte'].notna().any():
+    print(f'Ciclo {CICLO} · cortes:', sorted({f'{v:%d/%m %H:%M}' for v in solicitado['Hora de Corte'].dropna().unique()}))
+else:
+    print(f'Ciclo {CICLO} · dias de expedição:', {k: f'{v:%d/%m}' for k, v in SEMANA.items()})
 print(f"Solicitado: {solicitado['Qtde Sol.'].sum():,.0f} un. · {solicitado['OC'].nunique():,} OCs · {len(solicitado):,} linhas OC + SKU")
 
 # ----------------------------------------------------------------------------
@@ -152,8 +162,11 @@ sr['Status da OC'] = np.select(
 sr['Corte'] = np.where(sr['Fim da Separação'].notna(), sr['Demanda Não Separada'], 0)
 sr['Pendente a Separar'] = sr['Demanda Não Separada'] - sr['Corte']
 hoje = AGORA.normalize()
-sr['Prazo'] = np.select([sr['Demanda Não Separada'] == 0, sr['Corte'] > 0, sr['Data Expedição'] < hoje, sr['Data Expedição'] == hoje],
-                        ['Atendido', 'Corte', 'Pendente atrasado', 'Pendente para hoje'], 'Pendente no prazo')
+sr['Prazo'] = np.select([sr['Demanda Não Separada'] == 0, sr['Corte'] > 0,
+                         sr['Hora de Corte'].notna() & (sr['Hora de Corte'] < AGORA), sr['Data Expedição'] < hoje,
+                         sr['Data Expedição'] == hoje],
+                        ['Atendido', 'Corte', 'Pendente atrasado', 'Pendente atrasado', 'Pendente para hoje'], 'Pendente no prazo')
+sr['Horas até o Corte'] = ((sr['Hora de Corte'] - AGORA).dt.total_seconds() / 3600).round(1)
 horas = lambda a, b: ((sr[b] - sr[a]).dt.total_seconds() / 3600).round(1)
 sr['Horas Inclusão → Geração'] = horas('Inclusão da OC', 'Geração da Separação')
 sr['Horas Geração → Fim Separação'] = horas('Geração da Separação', 'Fim da Separação')
@@ -162,7 +175,7 @@ sr['Ciclo'] = CICLO
 sr['Atualização'] = AGORA
 
 COLS = ['Ciclo', 'Loja', 'Cod Loja', 'Nome Loja', 'Transportadora', 'OC', 'Pedido', 'Modalidade', 'SKU', 'Descrição', 'Picking',
-        'Expedição', 'Data Expedição', 'Data Inclusão', 'Qtde Sol.', 'Qtde Separada', 'Demanda Não Separada', 'Pendente a Separar',
+        'Prioridade', 'Expedição', 'Data Expedição', 'Hora de Corte', 'Horas até o Corte', 'Data Inclusão', 'Qtde Sol.', 'Qtde Separada', 'Demanda Não Separada', 'Pendente a Separar',
         'Corte', 'Separado a Mais', '% Atendido', 'Situação da Linha', 'Prazo', 'Status da OC', 'NF', 'Inclusão da OC',
         'Geração da Separação', 'Primeira Separação', 'Última Separação', 'Fim da Separação', 'Fim da Conferência',
         'Última Atualização OC', 'Horas Inclusão → Geração', 'Horas Geração → Fim Separação',
@@ -182,19 +195,21 @@ resumido = (sr.groupby(['Loja', 'OC'], as_index=False)
               .agg(**{k: (k, v) for k, v in SOMAS.items()},
                    **{'SKUs': ('SKU', 'nunique'), 'Cod Loja': ('Cod Loja', 'first'), 'Nome Loja': ('Nome Loja', 'first'),
                       'Transportadora': ('Transportadora', 'first'), 'Expedição': ('Expedição', 'first'),
-                      'Data Expedição': ('Data Expedição', 'first'), 'Status da OC': ('Status da OC', 'first'), 'NF': ('NF', 'first'),
+                      'Data Expedição': ('Data Expedição', 'first'), 'Hora de Corte': ('Hora de Corte', 'first'),
+                      'Horas até o Corte': ('Horas até o Corte', 'first'), 'Prioridade': ('Prioridade', 'first'), 'Status da OC': ('Status da OC', 'first'), 'NF': ('NF', 'first'),
                       'Inclusão da OC': ('Inclusão da OC', 'first'), 'Geração da Separação': ('Geração da Separação', 'first'),
                       'Primeira Separação': ('Primeira Separação', 'min'), 'Última Separação': ('Última Separação', 'max'),
                       'Fim da Separação': ('Fim da Separação', 'first'), 'Fim da Conferência': ('Fim da Conferência', 'first')}))
 resumido['% Atendido'] = np.where(resumido['Qtde Sol.'] > 0,
                                   (resumido['Qtde Sol.'] - resumido['Demanda Não Separada']) / resumido['Qtde Sol.'], 0)
-resumido = resumido.sort_values(['Data Expedição', 'Demanda Não Separada'], ascending=[True, False])
+resumido = resumido.sort_values(['Hora de Corte', 'Data Expedição', 'Demanda Não Separada'], ascending=[True, True, False])
 resumido.insert(0, 'Ciclo', CICLO)
 resumido['Situação da OC'] = np.select([resumido['Demanda Não Separada'] == 0, resumido['Qtde Separada'] > 0],
                                        ['Separada total', 'Separada parcial'], 'Não separada')
 resumido['Prazo'] = np.select([resumido['Demanda Não Separada'] == 0, resumido['Pendente a Separar'] == 0,
+                               resumido['Hora de Corte'].notna() & (resumido['Hora de Corte'] < AGORA),
                                resumido['Data Expedição'] < hoje, resumido['Data Expedição'] == hoje],
-                              ['Atendido', 'Corte', 'Pendente atrasado', 'Pendente para hoje'], 'Pendente no prazo')
+                              ['Atendido', 'Corte', 'Pendente atrasado', 'Pendente atrasado', 'Pendente para hoje'], 'Pendente no prazo')
 resumido['Atualização'] = AGORA
 
 # ----------------------------------------------------------------------------
