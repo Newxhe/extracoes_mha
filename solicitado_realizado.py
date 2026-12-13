@@ -112,6 +112,7 @@ def calcular(CICLO):
                                      'pedido': 'Pedido', 'modalidade': 'Modalidade', 'cx_mst': 'Cx Mst.',
                                      'expedicao_dh': 'Hora de Corte', 'prioridade': 'Prioridade'})
     solicitado['OC'] = solicitado['OC'].astype(str).str.strip()
+    solicitado['SKU'] = solicitado['SKU'].astype(str).str.strip()
     solicitado['Expedição'] = solicitado['Expedição'].astype(str).str.strip().str.upper()
     solicitado['Picking'] = solicitado['Picking'].fillna('Cadastrar picking')
 
