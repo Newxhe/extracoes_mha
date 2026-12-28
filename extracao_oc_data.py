@@ -28,7 +28,7 @@ from playwright.sync_api import sync_playwright
 JANELA_DIAS = 45
 TIMEOUT_CONSULTA = 600_000   # até 10 min para a consulta terminar
 
-SUPABASE_URL = (os.environ.get('SUPABASE_URL') or 'https://xdsaghddziiwbqrkvdjj.supabase.co').rstrip('/')  # projeto novo: variável SUPABASE_URL no GitHub
+SUPABASE_URL = cache_sb.SUPABASE_URL   # mesmo endereço (validado) do cache_sb.py
 SUPABASE_ARQUIVO = "relatorios/oc_data/oc_data.parquet"   # bucket/caminho
 MHA_LOGIN_URL = "https://tf.mhasistemas.net/arMHAzena_Prod/frmLogin.aspx"
 MHA_CONSULTA_URL = "https://tf.mhasistemas.net/arMHAzena_Prod/frmConsultaExecuta.aspx?Titulo=Executa"
