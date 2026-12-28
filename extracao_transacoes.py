@@ -28,7 +28,7 @@ from playwright.sync_api import sync_playwright
 
 TIMEOUT_RELATORIO = 20 * 60 * 1000   # 20 minutos (em milissegundos)
 
-SUPABASE_URL = "https://yyzkjyxstooklojlvteb.supabase.co"
+SUPABASE_URL = (os.environ.get('SUPABASE_URL') or 'https://yyzkjyxstooklojlvteb.supabase.co').rstrip('/')  # projeto novo: variável SUPABASE_URL no GitHub
 SUPABASE_ARQUIVO = "relatorios/transacoes/transacoes.parquet"   # bucket/caminho
 
 MHA_LOGIN_URL = "https://tf.mhasistemas.net/arMHAzena_Prod/frmLogin.aspx"
@@ -72,7 +72,7 @@ def _cab(extra=None):
 
 def padronizar(df):
     """Mesmos tipos e nomes do arquivo no Supabase, para a junção não gerar duplicadas falsas."""
-    df = df.copy()
+    df = df.rename(columns={k: v for k, v in COLS.items() if k in df.columns})   # aceita a base antiga do PC (nomes originais)
     for c in TEXTO:
         df[c] = df[c].astype("string").str.strip().str.replace(r"\.0$", "", regex=True).replace("", pd.NA)
     for c in ["data", "validade"]:
@@ -97,11 +97,17 @@ def tratar_transacoes(arquivo):
 
 def baixar_base():
     # usa a cópia do cache do GitHub se o arquivo no Supabase não mudou (economiza transferência)
-    b = cache_sb.baixar_bytes(SUPABASE_KEY, SUPABASE_ARQUIVO.split('/', 1)[1])
-    if b is None:                                     # primeira vez: ainda não existe
+    caminho = SUPABASE_ARQUIVO.split('/', 1)[1]
+    local = cache_sb.copia_local(caminho)             # pode ser a última versão do projeto antigo
+    b = cache_sb.baixar_bytes(SUPABASE_KEY, caminho)
+    partes = [x for x in (b, local if local != b else None) if x is not None]
+    if not partes:                                    # primeira vez: ainda não existe
         print("Base no Supabase ainda não existe; começando do zero.")
         return None
-    return padronizar(pd.read_parquet(io.BytesIO(b)))
+    if len(partes) == 2:
+        print("Juntando a base do Supabase com a cópia guardada no cache (histórico do projeto antigo).")
+    df = pd.concat([padronizar(pd.read_parquet(io.BytesIO(x))) for x in partes], ignore_index=True)
+    return df.drop_duplicates(keep="last").sort_values("data", kind="stable").reset_index(drop=True)
 
 
 def subir_base(df, pasta):
@@ -119,7 +125,8 @@ def subir_base(df, pasta):
         print("ATENÇÃO: arquivo perto do limite de 50 MB; hora de quebrar por mês.")
 
 
-def extrair(pasta):
+def extrair(pasta, ini=None, fim=None):
+    ini, fim = ini or ontem, fim or hoje
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)   # no GitHub não há tela
         context = browser.new_context(accept_downloads=True)
@@ -137,8 +144,8 @@ def extrair(pasta):
         page.click('xpath=//*[@id="chkUsarPedido"]')
         page.fill('xpath=//*[@id="pTITCODIGOINI"]', 'S')
         page.fill('xpath=//*[@id="pTITCODIGOFIM"]', 'SZZZZ')
-        page.fill('xpath=//*[@id="pTRADATAINCLUSAOINI"]', ontem)
-        page.fill('xpath=//*[@id="pTRADATAINCLUSAOFIM"]', hoje)
+        page.fill('xpath=//*[@id="pTRADATAINCLUSAOINI"]', ini)
+        page.fill('xpath=//*[@id="pTRADATAINCLUSAOFIM"]', fim)
         page.fill('xpath=//*[@id="txtUsarPedidoIni"]', '0')
         page.fill('xpath=//*[@id="txtUsarPedidoFim"]', 'Z')
         with page.expect_popup(timeout=TIMEOUT_RELATORIO) as popup_info:
@@ -153,7 +160,7 @@ def extrair(pasta):
             page1.get_by_role("button", name="Exportar", exact=True).click()
         download = download_info.value
         extensao = os.path.splitext(download.suggested_filename)[1] or ".xls"
-        arquivo = os.path.join(pasta, f"transacoes_{AGORA:%Y%m%d_%H%M}{extensao}")
+        arquivo = os.path.join(pasta, f"transacoes_{ini.replace('/', '')}_{fim.replace('/', '')}{extensao}")
         download.save_as(arquivo)
         browser.close()
     return arquivo
@@ -161,9 +168,23 @@ def extrair(pasta):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as pasta:
-        arquivo = extrair(pasta)
-        novo = tratar_transacoes(arquivo)
-        print(f"Extração {ontem} a {hoje}: {len(novo):,} transações | Qtde Movim.: {novo['qtde_movim'].sum():,.0f}")
+        # TRANSACOES_DESDE=dd/mm/aaaa (Run workflow > "transacoes_desde"): recupera um período sem extração,
+        # em blocos de 4 dias; sem ela, extrai só ontem + hoje (rotina normal)
+        desde = os.environ.get("TRANSACOES_DESDE", "").strip()
+        periodos = [(ontem, hoje)]
+        if desde:
+            d0, d1 = dt.strptime(desde, "%d/%m/%Y").date(), AGORA.date()
+            periodos = []
+            while d0 <= d1:
+                f = min(d0 + relativedelta(days=3), d1)
+                periodos.append((d0.strftime("%d/%m/%Y"), f.strftime("%d/%m/%Y")))
+                d0 = f + relativedelta(days=1)
+        blocos = []
+        for ini, fim in periodos:
+            df = tratar_transacoes(extrair(pasta, ini, fim))
+            print(f"Extração {ini} a {fim}: {len(df):,} transações | Qtde Movim.: {df['qtde_movim'].sum():,.0f}")
+            blocos.append(df)
+        novo = pd.concat(blocos, ignore_index=True).drop_duplicates().reset_index(drop=True)
 
         base = baixar_base()
         final = novo if base is None else pd.concat([base, novo], ignore_index=True)
