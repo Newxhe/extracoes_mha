@@ -7,11 +7,17 @@
 import io
 import json
 import os
+import re
 
 import pandas as pd
 import requests
 
-SUPABASE_URL = (os.environ.get('SUPABASE_URL') or 'https://yyzkjyxstooklojlvteb.supabase.co').rstrip('/')  # projeto novo: variável SUPABASE_URL no GitHub
+PADRAO_URL = 'https://xdsaghddziiwbqrkvdjj.supabase.co'      # projeto torre-separacao (conta nova)
+SUPABASE_URL = (os.environ.get('SUPABASE_URL') or PADRAO_URL).strip().rstrip('/')
+if not re.fullmatch(r'https://[a-z0-9]{20}\.supabase\.co', SUPABASE_URL):
+    print(f'AVISO: variável SUPABASE_URL inválida ({SUPABASE_URL!r}); usando {PADRAO_URL}. '
+          'O valor certo é só https://<id>.supabase.co (não o link do painel).')
+    SUPABASE_URL = PADRAO_URL
 BUCKET = 'relatorios'
 PASTA = os.environ.get('CACHE_SB', '.cache_sb')
 
@@ -54,7 +60,11 @@ def baixar_bytes(key, caminho):
     r = requests.get(f'{SUPABASE_URL}/storage/v1/object/{BUCKET}/{caminho}', headers=_cab(key), timeout=600)
     if r.status_code in (400, 404):
         return None
-    r.raise_for_status()
+    if r.status_code in (401, 403):
+        raise SystemExit(f'Supabase recusou a chave ({r.status_code}) em {SUPABASE_URL}: confira se o secret '
+                         f'SUPABASE_SERVICE_KEY é a chave secret (sb_secret_...) do MESMO projeto. Resposta: {r.text[:200]}')
+    if r.status_code >= 300:
+        raise SystemExit(f'Supabase respondeu {r.status_code} ao baixar {caminho} de {SUPABASE_URL}: {r.text[:300]}')
     _gravar(caminho, r.content, sig)
     print(f'  baixado: {caminho} ({len(r.content) / 1e6:.1f} MB)')
     return r.content
