@@ -28,7 +28,7 @@ from playwright.sync_api import sync_playwright
 JANELA_DIAS = 45
 TIMEOUT_CONSULTA = 600_000   # até 10 min para a consulta terminar
 
-SUPABASE_URL = "https://yyzkjyxstooklojlvteb.supabase.co"
+SUPABASE_URL = (os.environ.get('SUPABASE_URL') or 'https://yyzkjyxstooklojlvteb.supabase.co').rstrip('/')  # projeto novo: variável SUPABASE_URL no GitHub
 SUPABASE_ARQUIVO = "relatorios/oc_data/oc_data.parquet"   # bucket/caminho
 MHA_LOGIN_URL = "https://tf.mhasistemas.net/arMHAzena_Prod/frmLogin.aspx"
 MHA_CONSULTA_URL = "https://tf.mhasistemas.net/arMHAzena_Prod/frmConsultaExecuta.aspx?Titulo=Executa"
@@ -119,7 +119,7 @@ def _cab(extra=None):
 
 
 def padronizar(df):
-    df = df.copy()
+    df = df.rename(columns={k: v for k, v in COLS.items() if k in df.columns})   # aceita a base antiga do PC (nomes originais)
     for c in ['oc', 'pedido_linx', 'nf']:
         df[c] = df[c].astype('string')
     for c in [v for v in COLS.values() if v not in ('oc', 'pedido_linx', 'nf')]:
@@ -129,10 +129,16 @@ def padronizar(df):
 
 def baixar_base():
     # usa a cópia do cache do GitHub se o arquivo no Supabase não mudou (economiza transferência)
-    b = cache_sb.baixar_bytes(SUPABASE_KEY, SUPABASE_ARQUIVO.split('/', 1)[1])
-    if b is None:                                     # primeira vez: ainda não existe
+    caminho = SUPABASE_ARQUIVO.split('/', 1)[1]
+    local = cache_sb.copia_local(caminho)             # pode ser a última versão do projeto antigo
+    b = cache_sb.baixar_bytes(SUPABASE_KEY, caminho)
+    if b is None and local is None:                   # primeira vez: ainda não existe
         return semente_da_tabela()
-    return padronizar(pd.read_parquet(io.BytesIO(b)))
+    if b is None or local is None or local == b:
+        return padronizar(pd.read_parquet(io.BytesIO(b if b is not None else local)))
+    print("Juntando a base do Supabase com a cópia guardada no cache (histórico do projeto antigo).")
+    atual, antiga = padronizar(pd.read_parquet(io.BytesIO(b))), padronizar(pd.read_parquet(io.BytesIO(local)))
+    return pd.concat([atual, antiga[~antiga['oc'].isin(atual['oc'])]], ignore_index=True)
 
 
 def semente_da_tabela():
