@@ -25,7 +25,7 @@ DEPOSITO = os.environ.get("DEPOSITO", "000300").strip() or "000300"
 MHA_EMPRESA, MHA_PLANTA = "1", "02"
 TIMEOUT_RELATORIO = 600_000   # até 10 min para o relatório ficar pronto
 
-SUPABASE_URL = "https://yyzkjyxstooklojlvteb.supabase.co"
+SUPABASE_URL = (os.environ.get('SUPABASE_URL') or 'https://yyzkjyxstooklojlvteb.supabase.co').rstrip('/')  # projeto novo: variável SUPABASE_URL no GitHub
 SUPABASE_ARQUIVO = "relatorios/estoque/estoque.parquet"   # bucket/caminho
 MHA_LOGIN_URL = "https://tf.mhasistemas.net/arMHAzena_Prod/frmLogin.aspx"
 MHA_RELATORIO_URL = "https://tf.mhasistemas.net/armhazena_prod/frmRelEstoqueBasico.aspx?Titulo=Est.+B%C3%A1sico"
