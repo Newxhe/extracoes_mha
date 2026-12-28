@@ -21,6 +21,8 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
+
+import cache_sb
 from playwright.sync_api import sync_playwright
 
 JANELA_DIAS = 45
@@ -126,11 +128,11 @@ def padronizar(df):
 
 
 def baixar_base():
-    r = requests.get(f"{SUPABASE_URL}/storage/v1/object/{SUPABASE_ARQUIVO}", headers=_cab(), timeout=300)
-    if r.status_code in (400, 404):                   # primeira vez: ainda não existe
+    # usa a cópia do cache do GitHub se o arquivo no Supabase não mudou (economiza transferência)
+    b = cache_sb.baixar_bytes(SUPABASE_KEY, SUPABASE_ARQUIVO.split('/', 1)[1])
+    if b is None:                                     # primeira vez: ainda não existe
         return semente_da_tabela()
-    r.raise_for_status()
-    return padronizar(pd.read_parquet(io.BytesIO(r.content)))
+    return padronizar(pd.read_parquet(io.BytesIO(b)))
 
 
 def semente_da_tabela():
@@ -161,6 +163,7 @@ def subir_base(df, pasta):
                           headers=_cab({"Content-Type": "application/octet-stream", "x-upsert": "true"}))
     if not r.ok:
         sys.exit(f"Supabase: erro {r.status_code} ao subir a base: {r.text[:300]}")
+    cache_sb.guardar(SUPABASE_KEY, SUPABASE_ARQUIVO.split('/', 1)[1], temp)
     print(f"Supabase: {len(df):,} OCs ({os.path.getsize(temp) / 1e6:.1f} MB) -> {SUPABASE_ARQUIVO}")
 
 
