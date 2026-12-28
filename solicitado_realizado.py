@@ -25,7 +25,7 @@ import requests
 
 import cache_sb
 
-SUPABASE_URL = 'https://yyzkjyxstooklojlvteb.supabase.co'
+SUPABASE_URL = (os.environ.get('SUPABASE_URL') or 'https://yyzkjyxstooklojlvteb.supabase.co').rstrip('/')  # projeto novo: variável SUPABASE_URL no GitHub
 BUCKET = 'relatorios'
 SAIDA = 'solicitado_realizado/'
 ORDEM_DIAS = ['QUINTA', 'SEXTA', 'SEGUNDA', 'TERÇA', 'QUARTA']
@@ -61,6 +61,11 @@ def rest(tabela, params, pagina=1000, max_paginas=1000):
 def baixar(caminho, obrigatorio=True):
     # usa a cópia do cache do GitHub se o arquivo no Supabase não mudou (economiza transferência)
     df = cache_sb.baixar_parquet(KEY, caminho)
+    if df is None and caminho.endswith('Lojas_HIST.parquet'):     # troca de projeto: usa o histórico guardado no cache
+        local = cache_sb.copia_local(caminho)
+        if local is not None:
+            print(f'  {caminho}: usando a cópia do cache (histórico do projeto antigo)')
+            df = pd.read_parquet(io.BytesIO(local))
     if df is None and obrigatorio:
         sys.exit(f'Arquivo {caminho} não encontrado no Supabase.')
     return df
