@@ -23,6 +23,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+import cache_sb
+
 SUPABASE_URL = 'https://yyzkjyxstooklojlvteb.supabase.co'
 BUCKET = 'relatorios'
 SAIDA = 'solicitado_realizado/'
@@ -57,11 +59,11 @@ def rest(tabela, params, pagina=1000, max_paginas=1000):
 
 
 def baixar(caminho, obrigatorio=True):
-    r = requests.get(f'{SUPABASE_URL}/storage/v1/object/{BUCKET}/{caminho}', headers=cab(), timeout=300)
-    if r.status_code in (400, 404) and not obrigatorio:
-        return None
-    r.raise_for_status()
-    return pd.read_parquet(io.BytesIO(r.content))
+    # usa a cópia do cache do GitHub se o arquivo no Supabase não mudou (economiza transferência)
+    df = cache_sb.baixar_parquet(KEY, caminho)
+    if df is None and obrigatorio:
+        sys.exit(f'Arquivo {caminho} não encontrado no Supabase.')
+    return df
 
 
 def subir(df, nome):
@@ -71,6 +73,8 @@ def subir(df, nome):
                       headers=cab({'Content-Type': 'application/octet-stream', 'x-upsert': 'true'}))
     if not r.ok:
         sys.exit(f'Erro {r.status_code} ao subir {nome}: {r.text[:300]}')
+    if nome == 'Lojas_HIST.parquet':                  # é lido de volta na próxima rodada: guarda no cache
+        cache_sb.guardar(KEY, SAIDA + nome, buf.getvalue())
     print(f'  {nome}: {len(df):,} linhas ({len(buf.getvalue()) / 1e6:.1f} MB)')
 
 
@@ -80,6 +84,7 @@ def subir(df, nome):
 MAX_CICLOS = 8
 r = requests.post(f'{SUPABASE_URL}/rest/v1/rpc/resumo_ciclos', headers=cab({'Content-Type': 'application/json'}), json={}, timeout=120)
 r.raise_for_status()
+RESUMO_CICLOS = {c['ciclo']: c for c in r.json()}
 CICLOS = [c['ciclo'] for c in sorted(r.json(), key=lambda c: c.get('atualizado') or '', reverse=True)][:MAX_CICLOS]
 if not CICLOS:
     sys.exit('Nenhuma demanda no Supabase: envie a demanda pela Torre (Demanda do Ciclo).')
@@ -101,8 +106,12 @@ OCD['NF'] = OCD['NF'].astype('string').str.strip().replace('', pd.NA)
 
 def calcular(CICLO):
     """Solicitado x Realizado de um ciclo: devolve (analítico por OC + SKU, resumo por OC)."""
-    dem = pd.DataFrame(rest('demanda', {'select': 'loja,oc,sku,descricao,qtde_sol,data_inclusao,picking,expedicao,pedido,modalidade,cx_mst,expedicao_dh,prioridade',
-                                        'ciclo': f'eq.{CICLO}', 'order': 'id'}))
+    # demanda do ciclo: só lê de novo do banco se o ciclo mudou (envio de arquivo ou edição na Torre)
+    rc = RESUMO_CICLOS.get(CICLO, {})
+    sig_ciclo = f"{rc.get('atualizado')}|{rc.get('linhas')}|{rc.get('pecas')}"
+    dem = cache_sb.tabela_cacheada(f'demanda_{CICLO}', sig_ciclo, lambda: pd.DataFrame(rest('demanda', {
+        'select': 'loja,oc,sku,descricao,qtde_sol,data_inclusao,picking,expedicao,pedido,modalidade,cx_mst,expedicao_dh,prioridade',
+        'ciclo': f'eq.{CICLO}', 'order': 'id'})))
     dem['data_inclusao'] = pd.to_datetime(dem['data_inclusao'], errors='coerce')
     for c in ('expedicao_dh', 'prioridade'):
         if c not in dem.columns: dem[c] = None
@@ -121,8 +130,9 @@ def calcular(CICLO):
     quinta = ultinc + pd.Timedelta(days=(3 - ultinc.weekday()) % 7)
     SEMANA = dict(zip(ORDEM_DIAS, [quinta, quinta + pd.Timedelta(days=1)] + [quinta + pd.Timedelta(days=d) for d in (4, 5, 6)]))
 
-    ped = pd.DataFrame(rest('demanda_pedidos', {'select': 'oc,cod_loja,nome_loja,transportadora', 'ciclo': f'eq.{CICLO}', 'order': 'oc'}),
-                       columns=['oc', 'cod_loja', 'nome_loja', 'transportadora'])
+    ped = cache_sb.tabela_cacheada(f'pedidos_{CICLO}', sig_ciclo, lambda: pd.DataFrame(
+        rest('demanda_pedidos', {'select': 'oc,cod_loja,nome_loja,transportadora', 'ciclo': f'eq.{CICLO}', 'order': 'oc'}),
+        columns=['oc', 'cod_loja', 'nome_loja', 'transportadora']).astype('string'))
     ped = ped.rename(columns={'oc': 'OC', 'cod_loja': 'Cod Loja', 'nome_loja': 'Nome Loja', 'transportadora': 'Transportadora'})
     if ped.empty:
         print('Aviso: sem a aba Pedidos deste ciclo no Supabase (loja e transportadora ficam genéricas). '
