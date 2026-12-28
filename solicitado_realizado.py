@@ -25,7 +25,7 @@ import requests
 
 import cache_sb
 
-SUPABASE_URL = (os.environ.get('SUPABASE_URL') or 'https://yyzkjyxstooklojlvteb.supabase.co').rstrip('/')  # projeto novo: variável SUPABASE_URL no GitHub
+SUPABASE_URL = cache_sb.SUPABASE_URL   # mesmo endereço (validado) do cache_sb.py
 BUCKET = 'relatorios'
 SAIDA = 'solicitado_realizado/'
 ORDEM_DIAS = ['QUINTA', 'SEXTA', 'SEGUNDA', 'TERÇA', 'QUARTA']
