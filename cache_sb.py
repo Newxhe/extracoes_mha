@@ -11,7 +11,7 @@ import os
 import pandas as pd
 import requests
 
-SUPABASE_URL = 'https://yyzkjyxstooklojlvteb.supabase.co'
+SUPABASE_URL = (os.environ.get('SUPABASE_URL') or 'https://yyzkjyxstooklojlvteb.supabase.co').rstrip('/')  # projeto novo: variável SUPABASE_URL no GitHub
 BUCKET = 'relatorios'
 PASTA = os.environ.get('CACHE_SB', '.cache_sb')
 
@@ -58,6 +58,13 @@ def baixar_bytes(key, caminho):
     _gravar(caminho, r.content, sig)
     print(f'  baixado: {caminho} ({len(r.content) / 1e6:.1f} MB)')
     return r.content
+
+
+def copia_local(caminho):
+    """Cópia guardada no cache do GitHub, mesmo que o arquivo não exista (ou seja outro) no Supabase.
+    Serve para não perder o histórico na troca de projeto: o cache ainda tem a última versão do projeto antigo."""
+    arq = _local(caminho)
+    return open(arq, 'rb').read() if os.path.exists(arq) else None
 
 
 def baixar_parquet(key, caminho):
