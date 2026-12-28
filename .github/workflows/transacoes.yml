@@ -2,21 +2,29 @@ name: Extrações MHA -> Supabase
 
 on:
   schedule:
-    - cron: "0,30 * * * *"     # 00:00, 00:30, 01:00 ... 23:30 (horário de Brasília = mesmos minutos)
-  workflow_dispatch:            # botão "Run workflow" (e o agendador do Apps Script)
+    - cron: "0,30 9-23,0-2 * * *"   # de 30 em 30 min das 06:00 às 23:30 (Brasília = UTC-3)
+    - cron: "0 3-8 * * *"           # de hora em hora na madrugada (00:00 às 05:00)
+  workflow_dispatch:                # botão "Run workflow" (e o agendador do Apps Script)
+    inputs:
+      transacoes_desde:
+        description: "Recuperar transações desde (dd/mm/aaaa) — deixe vazio na rotina normal"
+        required: false
+        default: ""
 
 concurrency:
-  group: extracoes-mha          # nunca roda duas vezes ao mesmo tempo
+  group: extracoes-mha              # nunca roda duas vezes ao mesmo tempo
   cancel-in-progress: false
 
 jobs:
   extrair:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 90             # recuperação de vários dias (transacoes_desde) demora mais
     env:
       MHA_USUARIO: ${{ secrets.MHA_USUARIO }}
       MHA_SENHA: ${{ secrets.MHA_SENHA }}
       SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      CACHE_SB: .cache_sb           # cópias locais das bases do Supabase (economiza transferência)
     steps:
       - uses: actions/checkout@v4
 
@@ -24,6 +32,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+
+      # traz as bases guardadas na rodada anterior; só baixa do Supabase o que mudou
+      - name: Restaurar cache das bases
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache_sb
+          key: bases-sb-${{ github.run_id }}
+          restore-keys: bases-sb-
 
       - name: Instalar dependências
         run: |
@@ -35,6 +51,8 @@ jobs:
 
       - name: Transações
         if: ${{ !cancelled() }}     # roda mesmo se a etapa anterior falhar
+        env:
+          TRANSACOES_DESDE: ${{ github.event.inputs.transacoes_desde }}
         run: python extracao_transacoes.py
 
       - name: Solicitado x Realizado
@@ -44,3 +62,11 @@ jobs:
       - name: Estoque Básico
         if: ${{ !cancelled() }}     # só a foto mais recente: substitui relatorios/estoque/estoque.parquet
         run: python extracao_estoque.py
+
+      # guarda as bases para a próxima rodada
+      - name: Guardar cache das bases
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: .cache_sb
+          key: bases-sb-${{ github.run_id }}
